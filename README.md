@@ -47,10 +47,11 @@ pip install git+https://github.com/rfc1180/cronpeek.git
 Supports 5-field Vixie cron expressions (ranges, steps, lists, `JAN`–`DEC`, `SUN`–`SAT`, DOM/DOW OR semantics, leap years, DST gaps) and macros (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`).
 
 ```console
-cronpeek "<expr>" [--next N] [--tz TIMEZONE] [--from ISO_DATETIME] [--json]
+cronpeek "<expr>" [--next N] [--tz TIMEZONE | --utc] [--from ISO_DATETIME] [--format text|json|md] [--json]
 cronpeek explain "<expr>" [options]
-cronpeek audit <file|-> [--window DURATION] [--tz TIMEZONE] [--from ISO_DATETIME] [--json]
+cronpeek audit <file|-> [--window DURATION] [--tz TIMEZONE | --utc] [--from ISO_DATETIME] [--format text|json|md] [--json]
 crontab -l | cronpeek audit - --window 7d
+cronpeek audit examples/sample.crontab --window 24h --format md
 ```
 
 | Flag | Default | Description |
@@ -58,10 +59,18 @@ crontab -l | cronpeek audit - --window 7d
 | `--next N` | `5` | Upcoming runs to display (`explain` / shorthand) |
 | `--window DURATION` | `24h` | Overlap lookahead window (`30m`, `24h`, `7d`, `1w`, `1d12h`) |
 | `--tz TIMEZONE` | `UTC` | IANA timezone name (e.g. `America/New_York`, `Europe/Berlin`) |
+| `--utc` | off | Shortcut for `--tz UTC` |
 | `--from ISO_DATETIME` | now | Reference ISO-8601 start timestamp |
-| `--json` | off | Emit structured JSON output |
+| `--format FORMAT` | `text` | Output format: `text`, `json`, or `md` (Markdown schedule tables for docs/runbooks) |
+| `--json` | off | Emit structured JSON output (alias for `--format json`) |
+
+**Environment:** honors [`NO_COLOR`](https://no-color.org/) (any non-empty value disables ANSI colors on interactive terminals).
 
 **Exit codes:** `0` ok · `1` invalid expression/crontab/I/O error · `2` invalid CLI args · `3` valid crontab with collisions.
+
+## Contributing & Changelog
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
