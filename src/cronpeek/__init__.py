@@ -14,7 +14,7 @@ from cronpeek.cron import (
     parse_window,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "AuditReport",
