@@ -1,4 +1,4 @@
-"""Unit tests for cronpeek.cron."""
+"""Unit tests for cronpeek.cron (parsing, scheduling, explain, and crontab audit)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,10 @@ from zoneinfo import ZoneInfo
 from cronpeek.cron import (
     CronError,
     CronExpression,
+    audit_crontab,
     format_delta,
     parse_iso_datetime,
+    parse_window,
     resolve_timezone,
 )
 
@@ -33,8 +35,7 @@ class TestCronParsing(unittest.TestCase):
         self.assertEqual(expr.day_of_week.sorted_values, [1, 3, 5])
 
     def test_step_with_start_value(self) -> None:
-        expr = CronExpression.parse("5/20 * * * *")
-        self.assertEqual(expr.minute.sorted_values, [5, 25, 45])
+        self.assertEqual(CronExpression.parse("5/20 * * * *").minute.sorted_values, [5, 25, 45])
 
     def test_macros(self) -> None:
         expected = {
@@ -47,17 +48,12 @@ class TestCronParsing(unittest.TestCase):
             "@annually": "0 0 1 1 *",
         }
         for macro, normalized in expected.items():
-            expr = CronExpression.parse(macro)
-            self.assertEqual(expr.normalized, normalized)
+            self.assertEqual(CronExpression.parse(macro).normalized, normalized)
 
     def test_weekday_seven_and_wrap_to_sunday(self) -> None:
         self.assertEqual(CronExpression.parse("0 0 * * 7").day_of_week.sorted_values, [0])
-        self.assertEqual(
-            CronExpression.parse("0 0 * * 5-7").day_of_week.sorted_values, [0, 5, 6]
-        )
-        self.assertEqual(
-            CronExpression.parse("0 0 * * FRI-SUN").day_of_week.sorted_values, [0, 5, 6]
-        )
+        self.assertEqual(CronExpression.parse("0 0 * * 5-7").day_of_week.sorted_values, [0, 5, 6])
+        self.assertEqual(CronExpression.parse("0 0 * * FRI-SUN").day_of_week.sorted_values, [0, 5, 6])
 
     def test_case_insensitive_names(self) -> None:
         expr = CronExpression.parse("0 12 * jan,dec mon-fri")
@@ -66,22 +62,9 @@ class TestCronParsing(unittest.TestCase):
 
     def test_invalid_expressions(self) -> None:
         invalid = [
-            "",
-            "   ",
-            "* * * *",
-            "* * * * * *",
-            "60 * * * *",
-            "* 24 * * *",
-            "* * 0 * *",
-            "* * 32 * *",
-            "* * * 13 *",
-            "* * * * 8",
-            "*/0 * * * *",
-            "10-5 * * * *",
-            "@unknown",
-            "@reboot",
-            "abc * * * *",
-            "1,,2 * * * *",
+            "", "   ", "* * * *", "* * * * * *",
+            "60 * * * *", "* 24 * * *", "* * 0 * *", "* * 32 * *", "* * * 13 *", "* * * * 8",
+            "*/0 * * * *", "10-5 * * * *", "@unknown", "@reboot", "abc * * * *", "1,,2 * * * *",
         ]
         for raw in invalid:
             with self.subTest(expr=raw):
@@ -93,9 +76,8 @@ class TestCronScheduling(unittest.TestCase):
     def test_next_runs_basic(self) -> None:
         expr = CronExpression.parse("*/15 * * * *")
         start = datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc)
-        runs = expr.next_runs(count=4, start=start, tz=timezone.utc)
         self.assertEqual(
-            runs,
+            expr.next_runs(count=4, start=start, tz=timezone.utc),
             [
                 datetime(2026, 6, 1, 10, 15, tzinfo=timezone.utc),
                 datetime(2026, 6, 1, 10, 30, tzinfo=timezone.utc),
@@ -107,9 +89,8 @@ class TestCronScheduling(unittest.TestCase):
     def test_february_29_leap_years(self) -> None:
         expr = CronExpression.parse("0 0 29 2 *")
         start = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
-        runs = expr.next_runs(count=3, start=start, tz=timezone.utc)
         self.assertEqual(
-            runs,
+            expr.next_runs(count=3, start=start, tz=timezone.utc),
             [
                 datetime(2028, 2, 29, 0, 0, tzinfo=timezone.utc),
                 datetime(2032, 2, 29, 0, 0, tzinfo=timezone.utc),
@@ -119,34 +100,25 @@ class TestCronScheduling(unittest.TestCase):
 
     def test_impossible_date_returns_empty(self) -> None:
         expr = CronExpression.parse("0 0 31 2 *")
-        start = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
-        self.assertEqual(expr.next_runs(count=3, start=start, tz=timezone.utc), [])
+        self.assertEqual(expr.next_runs(count=3, start=datetime(2026, 1, 1, tzinfo=timezone.utc)), [])
 
     def test_dom_and_dow_vixie_or_semantics(self) -> None:
-        # 2026-05-01 is Friday; 2026-05-08 is Friday; 2026-05-15 is Friday;
-        # 2026-05-10 is Sunday (DOM=10 matches even though DOW=FRI does not).
         expr = CronExpression.parse("0 9 10 * FRI")
-        start = datetime(2026, 5, 1, 0, 0, tzinfo=timezone.utc)
-        runs = expr.next_runs(count=4, start=start, tz=timezone.utc)
+        runs = expr.next_runs(count=4, start=datetime(2026, 5, 1, tzinfo=timezone.utc))
         self.assertEqual(
             [r.date().isoformat() for r in runs],
             ["2026-05-01", "2026-05-08", "2026-05-10", "2026-05-15"],
         )
 
     def test_timezone_and_dst_spring_forward_gap(self) -> None:
-        # In America/New_York, DST springs forward on 2026-03-08 at 02:00 -> 03:00.
-        # 02:30 local time does not exist on 2026-03-08 and must be skipped.
+        # America/New_York springs forward on 2026-03-08 02:00 -> 03:00; 02:30 must be skipped.
         ny = ZoneInfo("America/New_York")
-        expr = CronExpression.parse("30 2 * * *")
-        start = datetime(2026, 3, 7, 0, 0, tzinfo=ny)
-        runs = expr.next_runs(count=3, start=start, tz=ny)
+        runs = CronExpression.parse("30 2 * * *").next_runs(
+            count=3, start=datetime(2026, 3, 7, 0, 0, tzinfo=ny), tz=ny
+        )
         self.assertEqual(
             [(r.year, r.month, r.day, r.hour, r.minute) for r in runs],
-            [
-                (2026, 3, 7, 2, 30),
-                (2026, 3, 9, 2, 30),
-                (2026, 3, 10, 2, 30),
-            ],
+            [(2026, 3, 7, 2, 30), (2026, 3, 9, 2, 30), (2026, 3, 10, 2, 30)],
         )
 
     def test_matches(self) -> None:
@@ -157,12 +129,8 @@ class TestCronScheduling(unittest.TestCase):
     def test_parse_iso_datetime_z_and_naive(self) -> None:
         ny = resolve_timezone("America/New_York")
         dt_z = parse_iso_datetime("2026-06-01T12:00:00Z", ny)
-        self.assertEqual(dt_z.hour, 8)
-        self.assertEqual(dt_z.tzinfo, ny)
-
-        dt_naive = parse_iso_datetime("2026-06-01T08:00:00", ny)
-        self.assertEqual(dt_naive, dt_z)
-
+        self.assertEqual((dt_z.hour, dt_z.tzinfo), (8, ny))
+        self.assertEqual(parse_iso_datetime("2026-06-01T08:00:00", ny), dt_z)
         with self.assertRaises(CronError):
             parse_iso_datetime("not-a-date", ny)
 
@@ -190,6 +158,71 @@ class TestCronExplain(unittest.TestCase):
         for raw, expected in cases:
             with self.subTest(expr=raw):
                 self.assertEqual(CronExpression.parse(raw).explain(), expected)
+
+
+class TestCrontabAudit(unittest.TestCase):
+    def test_valid_and_invalid_windows(self) -> None:
+        self.assertEqual(parse_window("30m"), timedelta(minutes=30))
+        self.assertEqual(parse_window("24h"), timedelta(hours=24))
+        self.assertEqual(parse_window("7d"), timedelta(days=7))
+        self.assertEqual(parse_window("1w"), timedelta(weeks=1))
+        self.assertEqual(parse_window("1d12h30m"), timedelta(days=1, hours=12, minutes=30))
+        for bad in ("", "0h", "-5m", "24x", "abc", "12"):
+            with self.subTest(spec=bad):
+                with self.assertRaises(CronError):
+                    parse_window(bad)
+
+    def test_ignores_comments_blanks_and_env_vars(self) -> None:
+        crontab = """
+        # System crontab
+        SHELL=/bin/bash
+        PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+        MAILTO=""
+
+        @reboot /usr/local/bin/boot-hook.sh
+        5 1 * * * /usr/local/bin/backup.sh
+        35 2 * * * /usr/local/bin/cleanup.sh
+        """
+        report = audit_crontab(crontab, window=timedelta(hours=24), start=datetime(2026, 6, 1, tzinfo=timezone.utc))
+        self.assertEqual(len(report.jobs), 3)
+        self.assertFalse(report.has_errors)
+        self.assertFalse(report.has_collisions)
+        self.assertTrue(report.jobs[0].is_reboot)
+        self.assertIsNone(report.jobs[0].next_run)
+
+    def test_detects_overlapping_jobs(self) -> None:
+        crontab = """
+        @daily /usr/local/bin/db-dump.sh
+        0 0 * * * /usr/local/bin/rotate-logs.sh
+        15 3 * * * /usr/local/bin/sync-metrics.sh
+        """
+        report = audit_crontab(
+            crontab, window=timedelta(hours=24), start=datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+        )
+        self.assertFalse(report.has_errors)
+        self.assertEqual(len(report.collisions), 1)
+        self.assertEqual(report.collisions[0].timestamp, datetime(2026, 6, 2, 0, 0, tzinfo=timezone.utc))
+        self.assertEqual(len(report.collisions[0].jobs), 2)
+
+    def test_reports_invalid_lines_without_aborting(self) -> None:
+        crontab = """
+        0 1 * * * /usr/local/bin/good.sh
+        99 1 * * * /usr/local/bin/bad-minute.sh
+        @daily
+        """
+        report = audit_crontab(crontab, window=timedelta(hours=24), start=datetime(2026, 6, 1, tzinfo=timezone.utc))
+        self.assertEqual((len(report.valid_jobs), len(report.invalid_jobs)), (1, 2))
+        self.assertTrue(report.has_errors)
+
+    def test_timezone_audit(self) -> None:
+        ny = ZoneInfo("America/New_York")
+        crontab = "0 9 * * * /usr/local/bin/job-a.sh\n0 9 * * * /usr/local/bin/job-b.sh\n"
+        report = audit_crontab(
+            crontab, window=timedelta(hours=4), start=datetime(2026, 6, 1, 8, 0, tzinfo=ny),
+            tz=ny, tz_name="America/New_York",
+        )
+        self.assertEqual(len(report.collisions), 1)
+        self.assertEqual((report.collisions[0].timestamp.tzinfo, report.collisions[0].timestamp.hour), (ny, 9))
 
 
 if __name__ == "__main__":

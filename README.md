@@ -1,9 +1,9 @@
 # cronpeek
 
-Zero-dependency Python CLI to explain cron expressions in plain English, preview upcoming runs across timezones, and audit crontab files for overlapping jobs.
+Zero-dependency Python CLI to explain cron expressions in plain English, preview upcoming runs across timezones, and detect crontab overlaps.
 
 ```console
-$ cronpeek explain "*/15 9-17 * * MON-FRI" --next 4 --tz America/New_York
+$ cronpeek "*/15 9-17 * * MON-FRI" --next 4 --tz America/New_York
 Expression : */15 9-17 * * MON-FRI
 Schedule   : Every 15 minutes, between 09:00 and 17:59, Monday through Friday
 Timezone   : America/New_York
@@ -36,64 +36,32 @@ Collisions within 24h:
 
 ## Install
 
-Requires Python 3.10+ (stdlib only, zero runtime dependencies):
+Requires Python 3.10+ (stdlib only):
 
 ```console
 pip install git+https://github.com/rfc1180/cronpeek.git
 ```
 
-Or run directly from a checkout:
-
-```console
-PYTHONPATH=src python3 -m cronpeek explain "0 9 * * MON-FRI"
-```
-
 ## Usage
 
-### `cronpeek explain`
-
-Explain any standard 5-field Vixie cron expression or macro (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`). Supports ranges (`1-5`), steps (`*/15`, `1-10/2`), lists (`MON,WED,FRI`), month/weekday names (`JAN`–`DEC`, `SUN`–`SAT`), Vixie day-of-month/day-of-week OR semantics, leap years, and IANA timezones (including DST gap handling).
+Supports 5-field Vixie cron expressions (ranges, steps, lists, `JAN`–`DEC`, `SUN`–`SAT`, DOM/DOW OR semantics, leap years, DST gaps) and macros (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`).
 
 ```console
-cronpeek explain "<expr>" [--next N] [--tz TIMEZONE] [--from ISO_DATETIME] [--json]
-```
-
-| Flag | Default | Description |
-| --- | --- | --- |
-| `--next N` | `5` | Number of upcoming run timestamps to display |
-| `--tz TIMEZONE` | `UTC` | IANA timezone name (e.g. `UTC`, `America/New_York`, `Europe/Berlin`) |
-| `--from ISO_DATETIME` | now | Reference start timestamp in ISO-8601 format |
-| `--json` | off | Emit structured JSON output |
-
-### `cronpeek audit`
-
-Parse a crontab file (or stdin with `-`), ignore comments and environment assignments, validate every schedule, and flag minutes where two or more jobs collide within the lookahead window.
-
-```console
-cronpeek audit <crontab-file|-> [--window DURATION] [--tz TIMEZONE] [--from ISO_DATETIME] [--json]
-```
-
-| Flag | Default | Description |
-| --- | --- | --- |
-| `--window DURATION` | `24h` | Lookahead window for overlap detection (`30m`, `24h`, `7d`, `1w`, `1d12h`) |
-| `--tz TIMEZONE` | `UTC` | IANA timezone name |
-| `--from ISO_DATETIME` | now | Reference start timestamp in ISO-8601 format |
-| `--json` | off | Emit structured JSON output |
-
-Pipe the current user's crontab directly:
-
-```console
+cronpeek "<expr>" [--next N] [--tz TIMEZONE] [--from ISO_DATETIME] [--json]
+cronpeek explain "<expr>" [options]
+cronpeek audit <file|-> [--window DURATION] [--tz TIMEZONE] [--from ISO_DATETIME] [--json]
 crontab -l | cronpeek audit - --window 7d
 ```
 
-## Exit codes
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--next N` | `5` | Upcoming runs to display (`explain` / shorthand) |
+| `--window DURATION` | `24h` | Overlap lookahead window (`30m`, `24h`, `7d`, `1w`, `1d12h`) |
+| `--tz TIMEZONE` | `UTC` | IANA timezone name (e.g. `America/New_York`, `Europe/Berlin`) |
+| `--from ISO_DATETIME` | now | Reference ISO-8601 start timestamp |
+| `--json` | off | Emit structured JSON output |
 
-| Code | Meaning |
-| --- | --- |
-| `0` | Success (valid expression, or clean crontab with no errors and no collisions) |
-| `1` | Invalid cron expression, crontab syntax error, invalid timezone/window, or I/O error |
-| `2` | Invalid CLI arguments |
-| `3` | Crontab is syntactically valid, but one or more schedule collisions were detected |
+**Exit codes:** `0` ok · `1` invalid expression/crontab/I/O error · `2` invalid CLI args · `3` valid crontab with collisions.
 
 ## License
 

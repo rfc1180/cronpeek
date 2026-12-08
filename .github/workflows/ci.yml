@@ -31,5 +31,6 @@ jobs:
       - name: Smoke test CLI
         run: |
           cronpeek --version
+          cronpeek "*/15 9-17 * * MON-FRI" --next 3 --tz UTC --from 2026-06-01T08:50:00Z
           cronpeek explain "*/15 9-17 * * MON-FRI" --next 3 --tz UTC --from 2026-06-01T08:50:00Z
-          python -m cronpeek explain "@daily" --next 2 --json
+          python -m cronpeek "@daily" --next 2 --json

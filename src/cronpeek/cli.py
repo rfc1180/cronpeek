@@ -10,12 +10,14 @@ from pathlib import Path
 from typing import Sequence
 
 from cronpeek import __version__
-from cronpeek.audit import AuditReport, audit_crontab, parse_window
 from cronpeek.cron import (
+    AuditReport,
     CronError,
     CronExpression,
+    audit_crontab,
     format_delta,
     parse_iso_datetime,
+    parse_window,
     resolve_timezone,
 )
 
@@ -23,120 +25,73 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_COLLISIONS = 3
 
+_TOP_LEVEL_TOKENS = frozenset({"explain", "audit", "-h", "--help", "-V", "--version"})
+
+
+def _add_common_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--tz", default="UTC", help="IANA timezone name (default: UTC).")
+    p.add_argument(
+        "--from", dest="from_dt", default=None, metavar="ISO_DATETIME",
+        help="Reference timestamp in ISO-8601 format (default: now).",
+    )
+    p.add_argument("--json", dest="as_json", action="store_true", help="Output JSON.")
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cronpeek",
+        usage='cronpeek "<expr>" [options]\n       cronpeek {explain,audit} ...',
         description="Explain cron expressions, preview next runs, and detect crontab overlaps.",
+        epilog=(
+            "examples:\n"
+            '  cronpeek "*/15 9-17 * * MON-FRI" --next 4 --tz America/New_York\n'
+            '  cronpeek "@daily" --json\n'
+            "  cronpeek audit /etc/crontab --window 24h"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument(
-        "-V",
-        "--version",
-        action="version",
-        version=f"%(prog)s {__version__}",
-    )
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
 
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
 
-    # explain
-    explain_p = subparsers.add_parser(
-        "explain",
-        help="Explain a cron expression and list upcoming runs.",
-    )
+    explain_p = sub.add_parser("explain", help="Explain a cron expression and list upcoming runs.")
+    explain_p.add_argument("expression", help='Cron expression (e.g. "*/15 9-17 * * MON-FRI" or "@daily").')
     explain_p.add_argument(
-        "expression",
-        help='Cron expression (e.g. "*/15 9-17 * * MON-FRI" or "@daily").',
-    )
-    explain_p.add_argument(
-        "--next",
-        dest="next_count",
-        type=int,
-        default=5,
-        metavar="N",
+        "--next", dest="next_count", type=int, default=5, metavar="N",
         help="Number of upcoming runs to show (default: 5).",
     )
-    explain_p.add_argument(
-        "--tz",
-        default="UTC",
-        help="IANA timezone name (default: UTC).",
-    )
-    explain_p.add_argument(
-        "--from",
-        dest="from_dt",
-        default=None,
-        metavar="ISO_DATETIME",
-        help="Reference timestamp in ISO-8601 format (default: now).",
-    )
-    explain_p.add_argument(
-        "--json",
-        dest="as_json",
-        action="store_true",
-        help="Output machine-readable JSON.",
-    )
+    _add_common_flags(explain_p)
 
-    # audit
-    audit_p = subparsers.add_parser(
-        "audit",
-        help="Validate a crontab file and detect overlapping job schedules.",
-    )
+    audit_p = sub.add_parser("audit", help="Validate a crontab file and detect overlapping jobs.")
+    audit_p.add_argument("file", help="Path to a crontab file, or '-' to read from stdin.")
     audit_p.add_argument(
-        "file",
-        help="Path to a crontab file, or '-' to read from stdin.",
+        "--window", default="24h",
+        help="Lookahead window for overlaps, e.g. 60m, 24h, 7d (default: 24h).",
     )
-    audit_p.add_argument(
-        "--window",
-        default="24h",
-        help="Lookahead window for overlap detection, e.g. 60m, 24h, 7d (default: 24h).",
-    )
-    audit_p.add_argument(
-        "--tz",
-        default="UTC",
-        help="IANA timezone name (default: UTC).",
-    )
-    audit_p.add_argument(
-        "--from",
-        dest="from_dt",
-        default=None,
-        metavar="ISO_DATETIME",
-        help="Reference start timestamp in ISO-8601 format (default: now).",
-    )
-    audit_p.add_argument(
-        "--json",
-        dest="as_json",
-        action="store_true",
-        help="Output machine-readable JSON.",
-    )
+    _add_common_flags(audit_p)
 
     return parser
 
 
 def _cmd_explain(args: argparse.Namespace) -> int:
     tz = resolve_timezone(args.tz)
-    start = (
-        parse_iso_datetime(args.from_dt, tz)
-        if args.from_dt is not None
-        else datetime.now(tz)
-    )
+    start = parse_iso_datetime(args.from_dt, tz) if args.from_dt is not None else datetime.now(tz)
     expr = CronExpression.parse(args.expression)
     runs = expr.next_runs(count=args.next_count, start=start, tz=tz)
     explanation = expr.explain()
 
     if args.as_json:
-        payload = {
+        print(json.dumps({
             "expression": expr.raw,
             "normalized": expr.normalized,
             "explanation": explanation,
             "timezone": args.tz,
             "from": start.isoformat(),
             "next_runs": [
-                {
-                    "timestamp": ts.isoformat(),
-                    "relative": format_delta(ts - start),
-                }
+                {"timestamp": ts.isoformat(), "relative": format_delta(ts - start)}
                 for ts in runs
             ],
-        }
-        print(json.dumps(payload, indent=2))
+        }, indent=2))
         return EXIT_OK
 
     print(f"Expression : {expr.raw}")
@@ -149,14 +104,12 @@ def _cmd_explain(args: argparse.Namespace) -> int:
         if not runs:
             print("  (no upcoming runs found — date combination never occurs)")
         for idx, ts in enumerate(runs, start=1):
-            ts_str = ts.strftime("%Y-%m-%d %H:%M %Z")
-            rel = format_delta(ts - start)
-            print(f"  {idx}. {ts_str}  ({rel})")
+            print(f"  {idx}. {ts.strftime('%Y-%m-%d %H:%M %Z')}  ({format_delta(ts - start)})")
     return EXIT_OK
 
 
 def _format_audit_json(report: AuditReport, window_spec: str) -> str:
-    payload = {
+    return json.dumps({
         "timezone": report.tz_name,
         "window": window_spec,
         "start": report.start.isoformat(),
@@ -169,58 +122,46 @@ def _format_audit_json(report: AuditReport, window_spec: str) -> str:
         },
         "jobs": [
             {
-                "line": job.line_number,
-                "schedule": job.schedule,
-                "command": job.command,
-                "valid": job.is_valid,
-                "explanation": job.explanation,
-                "next_run": job.next_run.isoformat() if job.next_run else None,
-                "is_reboot": job.is_reboot,
-                "error": job.error,
+                "line": j.line_number,
+                "schedule": j.schedule,
+                "command": j.command,
+                "valid": j.is_valid,
+                "explanation": j.explanation,
+                "next_run": j.next_run.isoformat() if j.next_run else None,
+                "is_reboot": j.is_reboot,
+                "error": j.error,
             }
-            for job in report.jobs
+            for j in report.jobs
         ],
         "collisions": [
             {
                 "timestamp": col.timestamp.isoformat(),
                 "jobs": [
-                    {
-                        "line": job.line_number,
-                        "schedule": job.schedule,
-                        "command": job.command,
-                    }
-                    for job in col.jobs
+                    {"line": j.line_number, "schedule": j.schedule, "command": j.command}
+                    for j in col.jobs
                 ],
             }
             for col in report.collisions
         ],
-    }
-    return json.dumps(payload, indent=2)
+    }, indent=2)
 
 
 def _print_audit_text(report: AuditReport, window_spec: str, source: str) -> None:
+    print(f"Crontab audit: {source}  (window: {window_spec}, timezone: {report.tz_name})")
     print(
-        f"Crontab audit: {source}  "
-        f"(window: {window_spec}, timezone: {report.tz_name})"
+        f"Jobs: {len(report.jobs)} total, {len(report.valid_jobs)} valid, "
+        f"{len(report.invalid_jobs)} invalid, {len(report.collisions)} collision(s)"
     )
-    print(
-        f"Jobs: {len(report.jobs)} total, "
-        f"{len(report.valid_jobs)} valid, "
-        f"{len(report.invalid_jobs)} invalid, "
-        f"{len(report.collisions)} collision(s)"
-    )
-
     if report.jobs:
         print("\nJobs:")
         for job in report.jobs:
             if not job.is_valid:
-                print(f"  [ERR] line {job.line_number}: {job.raw_line}")
-                print(f"        -> {job.error}")
+                print(f"  [ERR] line {job.line_number}: {job.raw_line}\n        -> {job.error}")
             else:
                 next_str = (
                     job.next_run.strftime("%Y-%m-%d %H:%M %Z")
                     if job.next_run
-                    else "on reboot" if job.is_reboot else "none"
+                    else ("on reboot" if job.is_reboot else "none")
                 )
                 print(f"  [OK]  line {job.line_number}: {job.schedule}  {job.command}")
                 print(f"        {job.explanation}  |  next: {next_str}")
@@ -228,8 +169,7 @@ def _print_audit_text(report: AuditReport, window_spec: str, source: str) -> Non
     if report.collisions:
         print(f"\nCollisions within {window_spec}:")
         for col in report.collisions:
-            ts_str = col.timestamp.strftime("%Y-%m-%d %H:%M %Z")
-            print(f"  ! {ts_str} ({len(col.jobs)} jobs overlap):")
+            print(f"  ! {col.timestamp.strftime('%Y-%m-%d %H:%M %Z')} ({len(col.jobs)} jobs overlap):")
             for job in col.jobs:
                 print(f"      line {job.line_number}: {job.command}")
     elif not report.has_errors:
@@ -239,30 +179,17 @@ def _print_audit_text(report: AuditReport, window_spec: str, source: str) -> Non
 def _cmd_audit(args: argparse.Namespace) -> int:
     tz = resolve_timezone(args.tz)
     window = parse_window(args.window)
-    start = (
-        parse_iso_datetime(args.from_dt, tz)
-        if args.from_dt is not None
-        else datetime.now(tz)
-    )
+    start = parse_iso_datetime(args.from_dt, tz) if args.from_dt is not None else datetime.now(tz)
 
     if args.file == "-":
-        content = sys.stdin.read()
-        source = "<stdin>"
+        content, source = sys.stdin.read(), "<stdin>"
     else:
         path = Path(args.file)
         if not path.is_file():
             raise CronError(f"Crontab file not found: {args.file}")
-        content = path.read_text(encoding="utf-8")
-        source = args.file
+        content, source = path.read_text(encoding="utf-8"), args.file
 
-    report = audit_crontab(
-        content,
-        window=window,
-        start=start,
-        tz=tz,
-        tz_name=args.tz,
-    )
-
+    report = audit_crontab(content, window=window, start=start, tz=tz, tz_name=args.tz)
     if args.as_json:
         print(_format_audit_json(report, args.window))
     else:
@@ -270,27 +197,21 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 
     if report.has_errors:
         return EXIT_ERROR
-    if report.has_collisions:
-        return EXIT_COLLISIONS
-    return EXIT_OK
+    return EXIT_COLLISIONS if report.has_collisions else EXIT_OK
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint returning a process exit code."""
-    parser = _build_parser()
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] not in _TOP_LEVEL_TOKENS:
+        raw_argv = ["explain", *raw_argv]
+
+    args = _build_parser().parse_args(raw_argv)
     try:
-        if args.command == "explain":
-            return _cmd_explain(args)
-        if args.command == "audit":
-            return _cmd_audit(args)
-    except CronError as exc:
+        return _cmd_explain(args) if args.command == "explain" else _cmd_audit(args)
+    except (CronError, OSError) as exc:
         print(f"cronpeek: error: {exc}", file=sys.stderr)
         return EXIT_ERROR
-    except OSError as exc:
-        print(f"cronpeek: error: {exc}", file=sys.stderr)
-        return EXIT_ERROR
-    return EXIT_OK
 
 
 if __name__ == "__main__":
