@@ -1,0 +1,27 @@
+# Sample production crontab for testing `cronpeek audit`
+# Try:
+#   cronpeek audit examples/sample.crontab --window 24h
+#   cronpeek audit examples/sample.crontab --window 24h --format md
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+MAILTO=""
+
+# Warm application caches after host reboot
+@reboot /usr/local/bin/warm-cache.sh
+
+# Health check every 5 minutes
+*/5 * * * * /usr/local/bin/healthcheck.sh --quiet
+
+# Intentional midnight collision: database backup and log rotation both run at 00:00
+@daily /usr/local/bin/pg-backup.sh --compress
+0 0 * * * /usr/local/bin/rotate-logs.sh --keep 14
+
+# Sync analytics reports on weekday mornings
+30 6 * * MON-FRI /usr/local/bin/sync-reports.sh
+
+# Refresh TLS certificates every Sunday at 03:15
+15 3 * * SUN /usr/local/bin/renew-certs.sh
+
+# Archive monthly invoices on the 1st of every month at 04:00
+0 4 1 * * /usr/local/bin/archive-invoices.sh
